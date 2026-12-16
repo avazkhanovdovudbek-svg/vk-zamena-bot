@@ -4,7 +4,7 @@ import json
 import os
 import re
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from io import BytesIO
 import requests
 import vk_api
@@ -29,6 +29,57 @@ CHAT_FILE = os.path.join(DATA_DIR, "target_chat.txt")
 CHECK_INTERVAL = 60
 START_TIME = time.time()
 LAST_CHECK_STR = "ещё не было"
+
+HOMEWORK_ALIASES = (
+    "домашнее задание",
+    "домашняя работа",
+    "домашнюю работу",
+    "домашней работы",
+    "домашка",
+    "домашку",
+    "дз",
+)
+
+SCHEDULE_ALIASES = (
+    "расписание уроков",
+    "расписание",
+    "уроки",
+    "урок",
+)
+
+RELATIVE_DATES = {
+    "сегодня": 0,
+    "завтра": 1,
+    "послезавтра": 2,
+    "после завтра": 2,
+    "вчера": -1,
+    "позавчера": -2,
+}
+
+WEEKDAY_NAMES = [
+    "понедельник", "вторник", "среда", "четверг",
+    "пятница", "суббота", "воскресенье",
+]
+
+WEEKDAY_ALIASES = {
+    "пн": 0, "пон": 0, "понедельник": 0,
+    "вт": 1, "втор": 1, "вторник": 1,
+    "ср": 2, "сред": 2, "среда": 2, "среду": 2,
+    "чт": 3, "чет": 3, "четверг": 3,
+    "пт": 4, "пят": 4, "пятница": 4, "пятницу": 4,
+    "сб": 5, "суб": 5, "суббота": 5, "субботу": 5,
+    "вс": 6, "воскр": 6, "воскресенье": 6,
+}
+
+WEEKDAY_STEMS = (
+    ("понедельник", 0),
+    ("вторник", 1),
+    ("сред", 2),
+    ("четверг", 3),
+    ("пятниц", 4),
+    ("суббот", 5),
+    ("воскрес", 6),
+)
 
 vk_session = vk_api.VkApi(token=VK_TOKEN)
 vk = vk_session.get_api()
@@ -217,17 +268,73 @@ def get_assignment_attachments(assignment_id):
             print(f"⚠️ Ошибка вложений ДЗ {assignment_id}: {e}", flush=True)
     return files_data
 
-def fetch_and_send_homework(peer_id, target_date):
-    date_str = target_date.strftime("%Y-%m-%d")
+def make_date_label(target_date, note=None):
     display_date = target_date.strftime("%d.%m.%Y")
+    weekday = WEEKDAY_NAMES[target_date.weekday()]
+    return f"{display_date} ({weekday} {note})" if note else display_date
 
+def fetch_classmeetings(target_date):
+    date_str = target_date.strftime("%Y-%m-%d")
     cm_url = f"{BASE_HOST}/api/mobile/classmeetings?studentIds={STUDENT_ID}&startDate={date_str}&endDate={date_str}&lng=ru&appVersion=2.0.6"
     cm_resp = ns_get(cm_url, timeout=30)
     cm_resp.raise_for_status()
-    lessons = cm_resp.json()
+    return cm_resp.json() or []
+
+def format_lesson_time(value):
+    if not value:
+        return ""
+    m = re.search(r"(\d{1,2}:\d{2})", str(value))
+    return m.group(1) if m else str(value)
+
+def fetch_and_send_schedule(peer_id, target_date, note=None):
+    date_label = make_date_label(target_date, note)
+    lessons = fetch_classmeetings(target_date)
 
     if not lessons:
-        send_vk_message(peer_id, f"📭 На {display_date} уроков в расписании нет (выходной или каникулы).")
+        send_vk_message(peer_id, f"📭 На {date_label} уроков в расписании нет (выходной или каникулы).")
+        return
+
+    lessons = sorted(lessons, key=lambda lesson: format_lesson_time(lesson.get("startTime")) or "99:99")
+    lines = [f"📅 Расписание на {date_label}:", ""]
+
+    for idx, lesson in enumerate(lessons, start=1):
+        subj = (lesson.get("subjectName") or "Предмет").strip()
+        num = lesson.get("scheduleTimeNumber") or lesson.get("order") or idx
+        start = format_lesson_time(lesson.get("startTime"))
+        end = format_lesson_time(lesson.get("endTime"))
+        time_part = f"{start}–{end}" if start and end else (start or end)
+
+        details = []
+        room = (lesson.get("roomName") or lesson.get("room") or "").strip()
+        if room:
+            if re.fullmatch(r"\d+[а-яa-z]?", room, flags=re.IGNORECASE):
+                details.append(f"каб. {room}")
+            else:
+                details.append(room)
+        teacher = ", ".join(
+            (t.get("name") or "").strip()
+            for t in (lesson.get("teachers") or [])
+            if (t.get("name") or "").strip()
+        )
+        if teacher:
+            details.append(teacher)
+
+        line = f"{num}. "
+        if time_part:
+            line += f"{time_part} — "
+        line += subj
+        if details:
+            line += f" ({', '.join(details)})"
+        lines.append(line)
+
+    send_vk_message(peer_id, "\n".join(lines))
+
+def fetch_and_send_homework(peer_id, target_date, note=None):
+    date_label = make_date_label(target_date, note)
+    lessons = fetch_classmeetings(target_date)
+
+    if not lessons:
+        send_vk_message(peer_id, f"📭 На {date_label} уроков в расписании нет (выходной или каникулы).")
         return
 
     assignment_ids = []
@@ -248,7 +355,7 @@ def fetch_and_send_homework(peer_id, target_date):
             cm_id = item.get("classmeetingId")
             assignments_by_cm.setdefault(cm_id, []).append(item)
 
-    lines = [f"📚 Домашнее задание на {display_date}:", ""]
+    lines = [f"📚 Домашнее задание на {date_label}:", ""]
     vk_attachments = []
 
     for idx, lesson in enumerate(lessons, start=1):
@@ -286,6 +393,103 @@ def fetch_and_send_homework(peer_id, target_date):
 
     send_vk_message(peer_id, "\n".join(lines), attachments=vk_attachments[:10])
 
+def normalize_date_expr(expr):
+    expr = (expr or "").strip().lower().replace("ё", "е")
+    expr = re.sub(r"\s+", " ", expr)
+    expr = re.sub(r"[\s.,!?;:]+$", "", expr)
+    expr = re.sub(r"^(?:на|в|во)\s+", "", expr)
+    expr = re.sub(r"\s+(?:числа|число)$", "", expr)
+    return expr
+
+def resolve_date_expr(expr, today=None, default_offset=1, command_hint="дз"):
+    today = today or datetime.now().date()
+    expr = normalize_date_expr(expr)
+
+    if not expr:
+        return today + timedelta(days=default_offset), None
+
+    if expr in RELATIVE_DATES:
+        return today + timedelta(days=RELATIVE_DATES[expr]), None
+
+    weekday_idx = WEEKDAY_ALIASES.get(expr)
+    if weekday_idx is None:
+        for stem, idx in WEEKDAY_STEMS:
+            if expr.startswith(stem):
+                weekday_idx = idx
+                break
+
+    if weekday_idx is not None:
+        monday = today - timedelta(days=today.weekday())
+        return monday + timedelta(days=weekday_idx), "текущей недели"
+
+    m = re.fullmatch(r"(\d{1,2})(?:[./](\d{1,2})(?:[./](\d{2,4}))?)?", expr)
+    if not m:
+        raise ValueError(
+            f"Не понял дату. Примеры: {command_hint} 15.12, {command_hint} 15.12.2026, "
+            f"{command_hint} на понедельник, {command_hint} послезавтра."
+        )
+
+    day = int(m.group(1))
+    month = int(m.group(2)) if m.group(2) else today.month
+    if m.group(3):
+        year = int(m.group(3))
+        if year < 100:
+            year += 2000
+    else:
+        year = today.year
+
+    try:
+        return date(year, month, day), None
+    except ValueError:
+        raise ValueError(f"Такой даты нет: {day:02d}.{month:02d}.{year}.")
+
+def resolve_homework_date(expr, today=None):
+    return resolve_date_expr(expr, today=today, default_offset=1, command_hint="дз")
+
+def extract_command_expr(text, aliases):
+    for alias in sorted(aliases, key=len, reverse=True):
+        if text == alias:
+            return ""
+        if text.startswith(alias + " "):
+            return text[len(alias):].strip()
+    return None
+
+def extract_homework_expr(text):
+    return extract_command_expr(text, HOMEWORK_ALIASES)
+
+def extract_schedule_expr(text):
+    return extract_command_expr(text, SCHEDULE_ALIASES)
+
+def handle_homework_request(peer_id, expr):
+    try:
+        target_date, note = resolve_homework_date(expr)
+    except ValueError as e:
+        send_vk_message(peer_id, f"❌ {e}")
+        return
+
+    date_label = make_date_label(target_date, note)
+    send_vk_message(peer_id, f"⏳ Получаю домашнее задание на {date_label}...")
+    try:
+        fetch_and_send_homework(peer_id, target_date, note=note)
+    except Exception as e:
+        send_vk_message(peer_id, f"❌ Ошибка получения ДЗ: {e}")
+
+def handle_schedule_request(peer_id, expr):
+    try:
+        target_date, note = resolve_date_expr(
+            expr, default_offset=0, command_hint="расписание"
+        )
+    except ValueError as e:
+        send_vk_message(peer_id, f"❌ {e}")
+        return
+
+    date_label = make_date_label(target_date, note)
+    send_vk_message(peer_id, f"⏳ Получаю расписание уроков на {date_label}...")
+    try:
+        fetch_and_send_schedule(peer_id, target_date, note=note)
+    except Exception as e:
+        send_vk_message(peer_id, f"❌ Ошибка получения расписания: {e}")
+
 def background_monitor():
     print("🚀 Фоновый мониторинг NetSchool запущен!", flush=True)
     while True:
@@ -307,13 +511,19 @@ def listen_vk_commands():
         msg = event.object.message
         peer_id = msg.get("peer_id")
         raw_text = (msg.get("text") or "").strip().lower()
-        clean_cmd = raw_text.lstrip("/!.")
+        clean_cmd = raw_text.lstrip("/!.").strip()
 
-        if clean_cmd in ["сюда", "автозамена", "привязать"]:
+        homework_expr = extract_homework_expr(clean_cmd)
+        schedule_expr = extract_schedule_expr(clean_cmd)
+
+        if homework_expr is not None:
+            handle_homework_request(peer_id, homework_expr)
+
+        elif clean_cmd in ["сюда", "автозамена", "привязать"]:
             set_target_peer_id(peer_id)
             send_vk_message(peer_id, f"✅ Чат сохранён (ID: {peer_id})! Все новые замены будут автоматически прилетать сюда.")
 
-        elif clean_cmd in ["замена", "замены", "замена сегодня", "замена на сегодня", "расписание", "актуальная замена"]:
+        elif clean_cmd in ["замена", "замены", "замена сегодня", "замена на сегодня", "актуальная замена"]:
             send_vk_message(peer_id, "⏳ Получаю данные о заменах из NetSchool...")
             try:
                 announcements = fetch_sorted_announcements()
@@ -327,22 +537,6 @@ def listen_vk_commands():
                     send_vk_message(peer_id, "📭 Замен не найдено.")
             except Exception as e:
                 send_vk_message(peer_id, f"❌ Ошибка получения замен: {e}")
-
-        elif clean_cmd in ["дз", "домашка", "дз на завтра", "дз завтра", "домашка на завтра"]:
-            send_vk_message(peer_id, "⏳ Получаю домашнее задание на завтра из дневника...")
-            try:
-                tomorrow = datetime.now() + timedelta(days=1)
-                fetch_and_send_homework(peer_id, tomorrow)
-            except Exception as e:
-                send_vk_message(peer_id, f"❌ Ошибка получения ДЗ: {e}")
-
-        elif clean_cmd in ["дз сегодня", "дз на сегодня", "домашка сегодня"]:
-            send_vk_message(peer_id, "⏳ Получаю домашнее задание на сегодня...")
-            try:
-                today = datetime.now()
-                fetch_and_send_homework(peer_id, today)
-            except Exception as e:
-                send_vk_message(peer_id, f"❌ Ошибка получения ДЗ: {e}")
 
         elif clean_cmd in ["проверить", "обнови", "обновить"]:
             send_vk_message(peer_id, "⏳ Проверяю свежие объявления в NetSchool...")
@@ -364,6 +558,9 @@ def listen_vk_commands():
             )
             send_vk_message(peer_id, bells)
 
+        elif schedule_expr is not None:
+            handle_schedule_request(peer_id, schedule_expr)
+
         elif clean_cmd in ["статус", "пинг", "ping"]:
             uptime_min = int((time.time() - START_TIME) // 60)
             status_msg = (
@@ -379,7 +576,13 @@ def listen_vk_commands():
                 "🤖 Команды бота 10а:\n"
                 "• замена — актуальная замена уроков для 10/10а\n"
                 "• дз — домашнее задание на завтра (нумерованным списком + файлы)\n"
-                "• дз сегодня — домашнее задание на сегодня\n"
+                "• дз сегодня / вчера / позавчера / послезавтра — ДЗ на нужный день\n"
+                "• дз 15.12, дз 15.12.2026, дз 15 — ДЗ на конкретную дату\n"
+                "• дз на понедельник — ДЗ на день текущей недели\n"
+                "• расписание — расписание уроков на сегодня\n"
+                "• расписание сегодня / вчера / позавчера / послезавтра — на нужный день\n"
+                "• расписание 15.12, расписание 15.12.2026, расписание 15 — на дату\n"
+                "• расписание на понедельник — день текущей недели\n"
                 "• звонки — расписание звонков\n"
                 "• проверить — принудительно проверить новые замены\n"
                 "• статус — проверить работу бота\n"
