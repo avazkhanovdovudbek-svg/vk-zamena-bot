@@ -1360,7 +1360,7 @@ def send_reminder(text):
     tg_send_text(text)
 
 def scheduler_loop():
-    log("⏰ Планировщик (09:00 открепление / 10:30 3 урока / 11:30 обед / 17:00 ДЗ) запущен!")
+    log("⏰ Планировщик (09:00 открепление / 10:30 3 урока / 11:30 обед) запущен!")
     while True:
         try:
             now = now_msk()
@@ -1387,14 +1387,6 @@ def scheduler_loop():
                 state["lunch_date"] = today
                 save_sched_state(state)
 
-            if now.hour == 17 and state.get("dz_date") != today:
-                tomorrow = now.date() + timedelta(days=1)
-                if fetch_and_send_homework(get_target_peer_id(), tomorrow, to_tg=True):
-                    state["dz_date"] = today
-                    save_sched_state(state)
-                    log(f"📚 Отправил ДЗ на {tomorrow:%d.%m.%Y}")
-                else:
-                    time.sleep(120)
         except Exception as e:
             log(f"⚠️ Ошибка планировщика: {e}")
             time.sleep(40)
