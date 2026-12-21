@@ -1247,7 +1247,7 @@ def is_three_lessons_today(journal_count):
         log(f"⚠️ Ошибка проверки замен на 3 урока: {e}")
     return journal_count == 3
 
-# ---------- Пересылка ВК -> ТГ ----------
+# ---------- Пересылка ВК -> ТГ (только по команде «в тг») ----------
 def forward_vk_to_tg(msg):
     tg_cid = get_tg_chat_id()
     if not (TG_API and tg_cid):
@@ -1429,7 +1429,7 @@ HELP_COMMON = (
     "• звонки — расписание звонков\n"
 )
 HELP_VK = HELP_COMMON + (
-    "• ответь «в тг» или «переслать» — переслать сообщение в Telegram\n"
+    "• в тг / переслать — переслать в Telegram (ответом на сообщение, либо «в тг текст», либо «в тг» с фото/файлом)\n"
     "• проверить — проверить новые замены\n"
     "• статус — проверить работу бота\n"
     "• сюда — привязать чат (админ)"
@@ -1448,18 +1448,9 @@ def handle_vk_message(msg, group_id):
 
     homework_expr = extract_homework_expr(clean_cmd)
     forward_expr = parse_vk_forward_command(clean_cmd)
-    is_from_bot = from_id is None or from_id <= 0
-    is_cmd = (
-        clean_cmd in BOT_COMMANDS
-        or homework_expr is not None
-        or forward_expr is not None
-    )
 
-    if peer_id == get_target_peer_id() and not is_from_bot and not is_cmd and not raw_text.startswith("/"):
-        try:
-            forward_vk_to_tg(msg)
-        except Exception as e:
-            log(f"⚠️ Ошибка пересылки ВК->ТГ: {e}")
+    # Автопересылка всех сообщений ВК -> ТГ убрана.
+    # Пересылка работает только по команде «в тг» / «переслать».
 
     if forward_expr is not None:
         if peer_id != get_target_peer_id():
