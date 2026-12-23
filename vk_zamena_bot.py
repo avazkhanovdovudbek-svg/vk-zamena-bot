@@ -1233,20 +1233,6 @@ def handle_homework_request(peer_id, expr):
         log(f"⚠️ Ошибка ДЗ: {e}")
         send_vk_message(peer_id, "❌ Не удалось получить ДЗ. Попробуй позже.")
 
-# ---------- Проверка 3 уроков ----------
-def is_three_lessons_today(journal_count):
-    try:
-        found = find_replacement_for_date(now_msk().date())
-        if found and found.lessons_text:
-            numbers = {int(n) for n in re.findall(r"(?m)^\s*(\d)(?:\s*урок|[.)])", found.lessons_text)}
-            if numbers == {1, 2, 3}:
-                return True
-            if numbers and max(numbers) > 3:
-                return False
-    except Exception as e:
-        log(f"⚠️ Ошибка проверки замен на 3 урока: {e}")
-    return journal_count == 3
-
 # ---------- Пересылка ВК -> ТГ (только по команде «в тг») ----------
 def forward_vk_to_tg(msg):
     tg_cid = get_tg_chat_id()
@@ -1355,12 +1341,8 @@ def unpin_old():
         tg_unpin_message(info["tg_chat_id"], info["tg_msg_id"])
     clear_pinned_info()
 
-def send_reminder(text):
-    send_vk_message(get_target_peer_id(), text)
-    tg_send_text(text)
-
 def scheduler_loop():
-    log("⏰ Планировщик (09:00 открепление / 10:30 3 урока / 11:30 обед) запущен!")
+    log("⏰ Планировщик (09:00 открепление) запущен!")
     while True:
         try:
             now = now_msk()
@@ -1370,21 +1352,6 @@ def scheduler_loop():
             if now.hour == 9 and state.get("unpin_date") != today:
                 unpin_old()
                 state["unpin_date"] = today
-                save_sched_state(state)
-
-            if now.weekday() < 5 and now.hour == 10 and now.minute >= 30 and state.get("three_lessons_checked") != today:
-                # при ошибке запроса повторим на следующем круге
-                count = len(fetch_classmeetings(now.date()))
-                if count and is_three_lessons_today(count):
-                    send_reminder("⏰ Сегодня всего 3 урока! Скоро будем кушать — приятного аппетита! 🍽")
-                state["three_lessons_checked"] = today
-                save_sched_state(state)
-
-            if now.weekday() < 5 and now.hour == 11 and now.minute >= 30 and state.get("lunch_date") != today:
-                # в каникулы и праздники уроков нет — не напоминаем
-                if fetch_classmeetings(now.date()):
-                    send_reminder("🍽 Скоро будем кушать! Приятного аппетита!")
-                state["lunch_date"] = today
                 save_sched_state(state)
 
         except Exception as e:
